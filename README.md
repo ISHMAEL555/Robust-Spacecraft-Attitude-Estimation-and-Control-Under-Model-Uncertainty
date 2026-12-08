@@ -6,7 +6,16 @@
 ![Release](https://img.shields.io/badge/release-1.2.0-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A closed-loop attitude GNC simulation built to answer one question: **when the navigation filter's knowledge is wrong, what happens to the pointing loop?** Two multiplicative extended Kalman filters (MEKFs) run in the loop with a quaternion-feedback controller and a constrained reaction-wheel assembly. Their knowledge is then degraded on purpose: inertia mismatch, mistuned noise models, star-tracker outliers, and outages. Each case is assessed on three questions, answered here in one line each and in detail in [Section 5](#5-results):
+A closed-loop attitude GNC simulation built to answer one question: **when the navigation filter's knowledge is wrong, what happens to the pointing loop?** Two multiplicative extended Kalman filters (MEKFs) run in the loop with a quaternion-feedback controller and a constrained reaction-wheel assembly. Their knowledge is then degraded on purpose: inertia mismatch, mistuned noise models, star-tracker outliers, and outages. Each case is assessed on three questions, answered here in one line each and in detail in [Section 5](#5-results).
+
+**Highlights**
+
+- **A full closed-loop attitude simulation in Python:** rigid-body dynamics with reaction-wheel coupling, gyro and star-tracker models, two multiplicative EKFs (gyro-driven and model-aided), and three controllers.
+- **Attitude accuracy does not prove covariance consistency.** With a 25% inertia error, the model-aided filter's attitude RMSE is unchanged, but its actual error variance is about 26× what its covariance reports, concentrated in the rate and inertia states.
+- **In this loop, estimation error reaches pointing mainly through the rate feedback.** The gyro-driven filter passes raw gyro noise into the damping gain and adds 0.043° of steady-state pointing error. The model-aided filter adds 0.0004°, but it assumes exact wheel-torque knowledge and no disturbance torques. The attribution comes from the logged errors and a noise calculation, not from an experiment that isolates the rate path.
+- **A design that passed its single test case passed 1 of 200 Monte Carlo runs.** The likely cause is that the 180 s budget combines a detumble and an acquisition, but this is not proven, because the budget has not been shown infeasible. Split into the two phases, a mode manager meets each one on fresh seeds (200/200 detumble, 190–200/200 acquisition). The end-to-end time is still about 218 s median, so the original 180 s budget is not met.
+- **One of the project's own earlier results was withdrawn:** a false pass caused by a missing physics term (wheel gyroscopic coupling).
+- **290 automated tests in CI**, including finite-difference checks of the filter Jacobians. Results are reproducible from recorded seeds with published commands.
 
 | # | Question | Short answer |
 |:-:|---|---|
@@ -16,7 +25,9 @@ A closed-loop attitude GNC simulation built to answer one question: **when the n
 
 > **Scope.** Simulation evidence for this repository's models. Not hardware validation, qualification, mission acceptance, or flight-readiness evidence. Benchmark thresholds are project-defined, not mission requirements.
 
-![E6 pointing benchmark: 60° acquisition and wheel momentum margin](docs/figures/e6_project_benchmark.png)
+![Estimator consistency across E0–E7](docs/figures/summary/consistency_overview.png)
+
+*Filled markers: the 95% interval contains 1, so the filter is consistent. Open markers: it does not. Each case uses 10 seeds with the truth inertia fixed across seeds, which biases the matched-inertia case low ([Section 5.2](#52-inertia-mismatch-accuracy-versus-consistency)).*
 
 ---
 
@@ -51,7 +62,7 @@ A closed-loop attitude GNC simulation built to answer one question: **when the n
 **Mission performance and model fidelity**
 
 - **The E6 end-to-end criterion (180 s) was not met by any frozen controller on fresh seeds.** The deterministic benchmark passes, but under dispersions the shipped gains pass 1/200, and the best of four controllers evaluated on 200 fresh seeds passes 33/200 [0.116, 0.224] (the untuned `rate_profile` law; it beats the two-phase manager on the same seeds, exact McNemar p = 1.4e-6). The torque command is saturated for a median 90–97% of each envelope run for the three saturation-aware controllers (69% for the ζ = 0.8 PD), and the two-phase design detumbles at 1.15× [1.08, 1.27] the proven momentum bound, so the shortfall is consistent with torque authority rather than gain choice. It is not proven: the best proven lower bound on end-to-end time is at most 107.8 s and exceeds 180 s for none of the 200 runs, and a tuned controller that turns while braking was not evaluated. E6 has therefore not been shown infeasible.
-- **Split into modes, the requirement is met.** GNC-DET-001 (hand over at ≤ 0.01 rad/s true rate within 150 s) passes 200/200 and GNC-ACQ-001 (acquire from the handover condition) 190–200/200 with the two-phase mode manager (the drifted case re-scored with an absolute 1.2° settling band, a placeholder pending the requirement owner). Together they imply an end-to-end time well above 180 s: adding each seed's handover and drifted-acquisition times gives a median of 217.8 s and a 95th percentile of 259.5 s, and even that sum is optimistic against the envelope runs; directly, 192 of 200 two-phase envelope runs had not settled at 200 s. The split is a requirement change that needs sign-off against the mission need behind the 180 s figure (R-11).
+- **Split into modes, the requirement is met.** GNC-DET-001 (hand over at ≤ 0.01 rad/s true rate within 150 s) passes 200/200 and GNC-ACQ-001 (acquire from the handover condition) 190–200/200 with the two-phase mode manager (the drifted case re-scored with an absolute 1.2° settling band, a placeholder because no acquisition pointing need is defined). Together they imply an end-to-end time well above 180 s: adding each seed's handover and drifted-acquisition times gives a median of 217.8 s and a 95th percentile of 259.5 s, and even that sum is optimistic against the envelope runs; directly, 192 of 200 two-phase envelope runs had not settled at 200 s. The split is a proposed requirement change, not adopted: it is justified only if the mission need behind the 180 s figure allows a longer end-to-end time (R-11).
 - **Notes on the controllers.** Filtering ω̂ in the rate loop (Task D, not done) could make `rate_profile` the best controller overall: it settles fastest in both acquisition scenarios (78.9 s and 84.9 s median) and fails there mainly on the effort criterion, which here measures gyro noise in the command (in-band effort 0.98–0.99). The two-phase manager and the PD acquire about equally well: 200 vs 194 from 60° (p = 0.031, not significant after a Bonferroni correction) and 190 vs 192 from the drifted attitude (p = 0.77), settling at the same median time in the drifted case (139.0 s vs 139.7 s). Gyroscopic feedforward shows no measurable benefit in acquisition (0 and 1 discordant runs).
 - **Model fidelity can create false passes.** Omitting the wheel gyroscopic term `ω × h_w` violated angular-momentum conservation by 197% and made a 170° slew appear to settle in 235 s. With correct physics it does not. The earlier result is withdrawn.
 
@@ -68,7 +79,7 @@ A closed-loop attitude GNC simulation built to answer one question: **when the n
 | Pointing benchmark (E6), one deterministic run | 2% settling **174.5 s** (≤ 180 s); terminal peak 1.01° (≤ 2°); wheel use 49.9% (≤ 80%) | Pass (3% margin) |
 | Pointing benchmark (E6), 200-run Monte Carlo | **P(pass all criteria) = 0.005 [0.000, 0.028]**: 1 of 200 runs passes under random attitude axis, rate direction, inertia and sensor noise. Sensor noise alone: 100/100 pass. Actuator limits never violated | **Fails under dispersions (R-02)** |
 | E6 end to end, four controllers, 200 fresh seeds | Best 33/200 [0.116, 0.224] (`rate_profile`); two-phase 6/200, with feedforward 12/200; PD ζ = 0.8 2/200. Proven lower bound ≤ 107.8 s, above 180 s in 0/200 runs | Not met; not shown infeasible (R-11) |
-| GNC-DET-001 / GNC-ACQ-001 (two-phase mode manager) | Detumble 200/200 [0.982, 1.000], handover 82.0 s median at 1.15× the proven bound; acquisition 200/200 (60° axis) and 190/200 (drifted, absolute 1.2° band) | Pass; requirement change pending approval |
+| GNC-DET-001 / GNC-ACQ-001 (two-phase mode manager) | Detumble 200/200 [0.982, 1.000], handover 82.0 s median at 1.15× the proven bound; acquisition 200/200 (60° axis) and 190/200 (drifted, absolute 1.2° band) | Pass; proposed requirement change, not adopted |
 | Estimation cost on pointing (E6, 400–600 s) | Gyro-driven filter adds **+0.043°** [0.036, 0.049] APE over true-state feedback (0.0005°); model-aided adds +0.0004°. 0.1° project-defined requirement met throughout in both | Characterized (R-10) |
 | 170° slew with stored momentum | Needs 0.152 N·m of gyroscopic torque against 0.1 N·m available; not settled at 400 s | Authority-limited (R-07) |
 
@@ -233,6 +244,8 @@ The gyro-driven filter does not use inertia, so it is unaffected. The model-aide
 | Achieved / requested squared-torque effort | ≥ 85% | 87.9% | Pass |
 | Peak commanded and wheel torque | ≤ 0.1 N·m | 0.100 N·m | Pass |
 
+![E6 pointing benchmark: 60° acquisition and wheel momentum margin](docs/figures/e6_project_benchmark.png)
+
 **Monte Carlo (200 runs):** the same configuration and criteria, with a random 60° attitude axis, a random 0.1 rad/s rate direction, per-seed inertia (5% prior) and new sensor noise. Probabilities are with Clopper–Pearson 95% intervals; thresholds are project-defined.
 
 | Criterion | Passes / 200 | P(pass) |
@@ -250,7 +263,7 @@ The median run is still 16° off in the last 20 s (5th–95th percentile 4.0°�
 
 ### 5.6 Mode manager, GNC-DET-001 and GNC-ACQ-001
 
-The 180 s E6 budget combines two flight modes: a detumble from 0.1 rad/s, whose proven momentum bound is a median 81 s (maximum 109 s), and an acquisition from wherever the attitude drifted meanwhile (median 137° away). Version 1.2.0 proposes splitting it into two project-defined requirements, pending owner approval:
+The 180 s E6 budget combines two flight modes: a detumble from 0.1 rad/s, whose proven momentum bound is a median 81 s (maximum 109 s), and an acquisition from wherever the attitude drifted meanwhile (median 137° away). Version 1.2.0 proposes splitting it into two project-defined requirements. They are proposed, not adopted: the project sets its own requirements, and no external customer exists to accept the change.
 
 - **GNC-DET-001**: hand over to acquisition with the true ‖ω‖ ≤ 0.01 rad/s within 150 s (1.3× the momentum bound for the largest principal moment at +3σ), inside the actuator limits.
 - **GNC-ACQ-001**: from ‖ω‖ = 0.01 rad/s, meet every E6 criterion; tested from a 60° random-axis error and from the attitude reached after the detumble.
@@ -379,7 +392,7 @@ docs/            design description, results, traceability, evidence, figures
 - **Inertia truth is fixed across seeds by default**, so in the matched-inertia case the inertia states start with zero error against a 5% prior and the 15-state NEES is biased low by construction. This is now quantified: `spacecraft.inertia_truth_mode: "sampled_from_prior"` draws the truth per seed, and the fixed-offset cases are kept as a separately labelled deterministic study ([Section 5.2](#52-inertia-mismatch-accuracy-versus-consistency)). The E0–E7 campaign tables in 5.1 still use the fixed truth, so their run-level intervals reflect sensor-noise variation only.
 - **The model-aided filter knows the applied wheel torque exactly**, and all campaigns use zero disturbance torque. Its rate model is therefore optimistic compared with hardware, where wheel friction, torque noise, and gravity-gradient or solar-pressure torques would enter as unmodelled rate process noise (see R-06).
 - **The deterministic E6 run is not a probability of success.** Its 3% settling margin says nothing about robustness; the 200-run Monte Carlo over attitude axis, rate direction, inertia and sensor noise is what measures it (P(pass) = 0.005, [Section 5.5](#55-pointing-benchmark-e6)). Disturbance torques are not in that Monte Carlo.
-- **The settling band is a placeholder.** The published E6 band is 2% of the initial error, which made the drifted acquisition looser (median 2.7°) than the 60° cases (1.2°). The drifted results are re-scored with an absolute 1.2° band on identical trajectories (two-phase 196 → 190/200; PD and `rate_profile` unchanged). No acquisition pointing need exists in the repository, so 1.2° is a placeholder pending the requirement owner.
+- **The settling band is a placeholder.** The published E6 band is 2% of the initial error, which made the drifted acquisition looser (median 2.7°) than the 60° cases (1.2°). The drifted results are re-scored with an absolute 1.2° band on identical trajectories (two-phase 196 → 190/200; PD and `rate_profile` unchanged). No acquisition pointing need exists in the repository, so 1.2° is a placeholder, not a derived requirement.
 
 **Open risks** (full register in [traceability](docs/requirements_traceability.md#3-risk-register))
 
@@ -387,7 +400,7 @@ docs/            design description, results, traceability, evidence, figures
 |---|---|:-:|
 | R-01 | Model-aided covariance inconsistent under inertia mismatch | High |
 | R-02 | Single-budget E6 criterion passes only for its deterministic run (1/200 under dispersions); cause unresolved: criterion sizing (R-11) or controller structure; E6 not shown infeasible; no controller tested exceeds 33/200 end to end | Medium |
-| R-11 | 180 s E6 criterion not sized against the 0.1 rad/s envelope; proposed split into GNC-DET-001 / GNC-ACQ-001 is a requirement change, pending owner approval | Medium |
+| R-11 | 180 s E6 criterion not sized against the 0.1 rad/s envelope; proposed split into GNC-DET-001 / GNC-ACQ-001 is a proposed requirement change, not adopted | Medium |
 | R-06 | Model-aided rate-process noise is a tuning parameter, not identified | Medium |
 | R-07 | Large slews with stored wheel momentum exceed gyroscopic torque authority | High |
 
@@ -405,9 +418,9 @@ Quantify how much pointing error estimation *causes*, separately from the contro
 - [ ] **Time-optimal feasibility check** by direct collocation (for example CasADi and IPOPT), under both the 0.1 N·m norm limit and the per-wheel box limit, with each run's truth inertia and the wheel momentum limit, and each solution replayed open loop in the simulator. *Rationale: the best valid lower bound on end-to-end time is at most 107.8 s, so E6 is not shown infeasible.*
 - [ ] **Rate-feedback filtering (Task D)**: low-pass ω̂ before the K_ω term. *Rationale: `rate_profile` settles fastest in both acquisition scenarios but fails mainly on the effort criterion, which is driven by gyro noise in the command.*
 - [ ] **A tuned controller that turns toward the target while braking**, designed on design seeds. *Rationale: the untuned `rate_profile` beats the two-phase manager end to end, 30 seeds to 3 (exact McNemar p = 1.4e-6).*
-- [ ] **Absolute settling band confirmed by the requirement owner.** *Rationale: the 1.2° band in `config/e6_criteria.yaml` is a placeholder; the only pointing need in the repository is the 0.1° steady-state requirement.*
+- [ ] **Derive the absolute settling band from a stated pointing need.** *Rationale: the 1.2° band in `config/e6_criteria.yaml` is a placeholder; the only pointing need in the repository is the 0.1° steady-state requirement.*
 - [ ] **Re-verify GNC-ACQ-001 from the actual handover states** (store attitude and rate at handover). *Rationale: the drifted scenario does not represent them; the per-seed sum predicts 71 envelope runs settled inside 200 s against 8 measured.*
-- [ ] **Owner decision on the E6 requirement split (R-11)**: accept GNC-DET-001 / GNC-ACQ-001, or resize the single budget from the measured end-to-end times.
+- [ ] **Decide the E6 requirement split (R-11)**: adopt GNC-DET-001 / GNC-ACQ-001, or resize the single budget from the measured end-to-end times.
 
 ---
 
